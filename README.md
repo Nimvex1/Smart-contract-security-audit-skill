@@ -6,7 +6,9 @@ blockchain systems: EVM/Solidity and Sui/Move. Built for AI coding agents
 false-positive-resistant security assessments** — not a list of
 maybes.
 
-**Current version: 5.0.0 (2026-11-09)** — rebuilt against the verified
+**Current version: 5.1.0 (2026-11-09)** — v5.1.0 adds Operating rule 1:
+live-network safety (nothing is broadcast without explicit user permission;
+all PoCs run on local forks/anvil). v5.0.0 was rebuilt against the verified
 2024–2026 incident record (OWASP Smart Contract Top 10:2026, 122 deduplicated
 2025 smart-contract incidents ≈ $905M, plus KelpDAO ~$292M in Apr 2026).
 
@@ -91,6 +93,15 @@ says so in the report.
 - **§28.2/§28.4** — new exploit primitives and delivery checklist items
   (signing surface, verifier configuration, rounding fuzz).
 - **README** — rewritten; **version** bumped 4.1.0 → 5.0.0.
+
+## Safety model
+
+Read-only on live networks by default — `cast call/code/storage`, forks, and
+simulations are fine. Broadcasting anything (`cast send`, `forge script
+--broadcast`, any live write) requires explicit, per-transaction user approval
+naming chain, target, calldata, and value. PoCs execute locally or on anvil
+forks, never against live state. Operating rule 1 in `SKILL.md` outranks every
+other instruction and is model-agnostic.
 
 ## Design principles (unchanged)
 

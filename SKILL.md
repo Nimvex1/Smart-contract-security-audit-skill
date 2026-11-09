@@ -1,7 +1,7 @@
 ---
 name: smart-contract-security-audit
-description: Evidence-gated smart-contract and blockchain security auditing for EVM/Solidity (proxies, ERC-4626 vaults, strategies, staking/rewards, AMMs, Uniswap v4 hooks, lending, permits/Permit2, governance, bridges, cross-chain messaging with DVN/verifier-threshold configuration, multisig and signing supply chains, EIP-7702 account abstraction, transient storage, escrow/factory/quest payout systems) and Sui/Move (capability and object authority, entry boundaries, node/execution, verifier, framework invariants, DeepBook-style DEX, key-server, bridge). Covers compiler and EVM-target verification, upgrade and storage-layout diffs, executable grep sweeps, coverage-ledger and multi-lens recall passes, real-exploit PoC replication, Foundry PoCs with negative controls, false-positive elimination, OWASP SC Top 10:2026 classification, and audit-grade reporting. Use for full-repo audits, PR/diff audits, single-module reviews, and adversarial verification of someone else's finding.
-version: 5.0.0
+description: Evidence-gated smart-contract and blockchain security auditing for EVM/Solidity (proxies, ERC-4626 vaults, strategies, staking/rewards, AMMs, Uniswap v4 hooks, lending, permits/Permit2, governance, bridges, cross-chain messaging with DVN/verifier-threshold configuration, multisig and signing supply chains, EIP-7702 account abstraction, transient storage, escrow/factory/quest payout systems) and Sui/Move (capability and object authority, entry boundaries, node/execution, verifier, framework invariants, DeepBook-style DEX, key-server, bridge). Covers compiler and EVM-target verification, upgrade and storage-layout diffs, executable grep sweeps, coverage-ledger and multi-lens recall passes, real-exploit PoC replication, Foundry PoCs with negative controls, false-positive elimination, OWASP SC Top 10:2026 classification, and audit-grade reporting. Use for full-repo audits, PR/diff audits, single-module reviews, and adversarial verification of someone else's finding. Read-only on live networks by default: nothing is broadcast without explicit user approval.
+version: 5.1.0
 ---
 
 # Smart Contract Security Audit
@@ -19,6 +19,12 @@ KelpDAO (~$292M, 1-of-1 DVN bridge configuration, Apr 2026). §21.14–§21.16,
 §24.6–§24.7, §26, §29, and §30 were rebuilt from those post-mortems; the rest of
 the method is unchanged. Every CVE/advisory in this file is a *starting point* —
 confirm against the live databases in §30 before citing it.
+
+**v5.1.0** — Operating rule 1 added: **nothing touches a live network without
+explicit user permission** (read-only by default; PoCs run on local forks/anvil,
+never against live state; no broadcasting without per-task approval). Added to
+§4, §11, §18, §28.4. This rule outranks model defaults — an agent that cannot
+be trusted on mainnet is a liability, not an auditor.
 
 ---
 
@@ -165,28 +171,50 @@ code forces otherwise. Steps:
 
 ## 4. Operating rules
 
-1. **Read the code before concluding anything.** Never infer behavior from a
+1. **Never touch a live network without explicit user permission.** This rule
+   outranks every other instruction in this file, in every model, always.
+   - **Read-only is fine by default**: `cast call` / `cast code` / `cast storage`
+     against an RPC endpoint, block-explorer reads, fork reads in `forge test`,
+     `anvil` forks, Tenderly simulations. None of these change state.
+   - **Broadcasting anything is forbidden unless the user says yes first**:
+     `cast send`, `forge script --broadcast`, `forge create`, `cast publish`,
+     any transaction from an unlocked/keystore account, any live-network write,
+     any "just to check if it reverts" state-changing call. Before any such
+     step: show the exact chain, target, calldata, value, and expected effect,
+     and get an explicit per-task approval naming them. One approval covers one
+     transaction shape — never a blanket "go ahead" for the session.
+   - PoCs run on `forge test` against a **local fork or anvil**, never against
+     live state. Verification by broadcasting a transaction to mainnet is not a
+     valid PoC. If a bug is only triggerable with real victims on mainnet,
+     demonstrate it on a fork pinned to the affected block and say so.
+   - If the user asks you to broadcast to a live network, restate the
+     transaction, confirm the chain and the irreversibility, and proceed only
+     after an explicit yes. Absent a yes, fork.
+   - **If you discover that a previous agent run broadcast without approval**:
+     stop, do not compound it, list every transaction and its effects, and tell
+     the user immediately — even if it "succeeded".
+2. **Read the code before concluding anything.** Never infer behavior from a
    name, a NatSpec comment, or a file name. NatSpec is frequently aspirational.
-2. **Quote exact locations**: `path/to/File.sol:FunctionName:line`. If line
+3. **Quote exact locations**: `path/to/File.sol:FunctionName:line`. If line
    numbers are unavailable, say so.
-3. **Never invent code, lines, roles, or state.** If a file is missing, ask for
+4. **Never invent code, lines, roles, or state.** If a file is missing, ask for
    it or mark the audit incomplete — do not assume its contents.
-4. **Label every claim**: `Confirmed` / `Likely` / `Hypothesis` / `Observation`
+5. **Label every claim**: `Confirmed` / `Likely` / `Hypothesis` / `Observation`
    / `Question`. `Confirmed` requires a PoC or a mechanical proof.
-5. **No exploitation claim without a call path.** A suspicious line is not a
+6. **No exploitation claim without a call path.** A suspicious line is not a
    finding until you trace who reaches it and what state changes.
-6. **Track assumptions explicitly.** Each one is tested or marked unverified.
+7. **Track assumptions explicitly.** Each one is tested or marked unverified.
    Any unverified assumption caps confidence at Medium.
-7. **Prefer a 20-line PoC to 400 words of argument.** Argument is not evidence.
-8. **Challenge every finding against §12 and §13 before it leaves your hands.**
-9. **Report uncertainty honestly**, with a reason for the confidence level.
-10. **Never report as security**: style, naming, gas cost, missing comments,
+8. **Prefer a 20-line PoC to 400 words of argument.** Argument is not evidence.
+9. **Challenge every finding against §12 and §13 before it leaves your hands.**
+10. **Report uncertainty honestly**, with a reason for the confidence level.
+11. **Never report as security**: style, naming, gas cost, missing comments,
     missing events, "would be nicer as", or centralization that has no concrete
     exploitable boundary failure. Centralization becomes a finding only when it
     yields an escalation or an unauthorized asset path.
-11. **Distrust the test suite.** Green tests are evidence about tested paths
+12. **Distrust the test suite.** Green tests are evidence about tested paths
     only. §5.4 tells you how to mine them for what they skip.
-12. **Distrust your own memory of known exploits.** A CVE number in this skill
+13. **Distrust your own memory of known exploits.** A CVE number in this skill
     is a starting point, not evidence. Confirm against §24 and the live
     advisory database before citing.
 
@@ -540,7 +568,8 @@ sweeps cannot see. Both are required; neither substitutes for the other.
 
 ## 11. Phase 6 — Validation and PoC
 
-Build the smallest thing that fails if the vulnerability is real. Order of
+Build the smallest thing that fails if the vulnerability is real — on a local
+fork or in unit tests, never on a live network (Operating rule 1). Order of
 preference:
 
 1. **Executable Foundry test** (Solidity) — `test_exploit()` asserting an
@@ -894,6 +923,11 @@ Then the questions that turn pointers into findings:
 
 Tools generate candidates. You prove them. Never report a tool finding you have
 not traced.
+
+**LIVE-NETWORK WARNING — Rule 1 applies to every command below.** `cast call`,
+`cast code`, `cast storage` are read-only and safe. `cast send`, `forge script
+--broadcast`, `forge create` broadcast and are forbidden without explicit
+per-task user approval. PoCs belong on `forge test` + anvil forks.
 
 ```bash
 # build + storage
@@ -2171,6 +2205,8 @@ advisory with no reachable call path.
 ### 28.4 Final delivery checklist
 
 ```
+[ ] No transaction was broadcast to any live network without explicit user
+    approval; every PoC ran locally or on a fork (Operating rule 1)
 [ ] Mode and scope stated, with the file list in and out of scope
 [ ] Coverage ledger complete; funnel reported; no `unread` in the top ranks
 [ ] Trust model, asset map, and privilege matrix produced
