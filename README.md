@@ -6,9 +6,11 @@ blockchain systems: EVM/Solidity and Sui/Move. Built for AI coding agents
 false-positive-resistant security assessments** — not a list of
 maybes.
 
-**Current version: 5.1.0 (2026-11-09)** — v5.1.0 adds Operating rule 1:
-live-network safety (nothing is broadcast without explicit user permission;
-all PoCs run on local forks/anvil). v5.0.0 was rebuilt against the verified
+**Current version: 5.2.0 (2026-11-09)** — v5.2.0 adds **§2.1 Guided scope**: the
+agent scopes the audit itself (plain-language scope card; recommended risk-based /
+full audit / custom; skips only with your explicit permission; full audits end with
+a risk-ranked "where is the real risk" shortlist). v5.1.0 added Operating rule 1
+(live-network safety). v5.0.0 was rebuilt against the verified
 2024–2026 incident record (OWASP Smart Contract Top 10:2026, 122 deduplicated
 2025 smart-contract incidents ≈ $905M, plus KelpDAO ~$292M in Apr 2026).
 

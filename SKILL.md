@@ -1,7 +1,7 @@
 ---
 name: smart-contract-security-audit
 description: Evidence-gated smart-contract and blockchain security auditing for EVM/Solidity (proxies, ERC-4626 vaults, strategies, staking/rewards, AMMs, Uniswap v4 hooks, lending, permits/Permit2, governance, bridges, cross-chain messaging with DVN/verifier-threshold configuration, multisig and signing supply chains, EIP-7702 account abstraction, transient storage, escrow/factory/quest payout systems) and Sui/Move (capability and object authority, entry boundaries, node/execution, verifier, framework invariants, DeepBook-style DEX, key-server, bridge). Covers compiler and EVM-target verification, upgrade and storage-layout diffs, executable grep sweeps, coverage-ledger and multi-lens recall passes, real-exploit PoC replication, Foundry PoCs with negative controls, false-positive elimination, OWASP SC Top 10:2026 classification, and audit-grade reporting. Use for full-repo audits, PR/diff audits, single-module reviews, and adversarial verification of someone else's finding. Read-only on live networks by default: nothing is broadcast without explicit user approval.
-version: 5.1.0
+version: 5.2.0
 ---
 
 # Smart Contract Security Audit
@@ -20,6 +20,12 @@ KelpDAO (~$292M, 1-of-1 DVN bridge configuration, Apr 2026). §21.14–§21.16,
 the method is unchanged. Every CVE/advisory in this file is a *starting point* —
 confirm against the live databases in §30 before citing it.
 
+**v5.2.0** — new **§2.1 Guided scope**: for users who don't know the scope or are
+non-technical, the agent runs recon, presents a plain-language scope card
+(recommended / full audit / custom), skips only with the user's explicit
+permission, and for full audits ends with a risk-ranked "where is the real
+risk" shortlist. Skipped files are named in the report, always.
+
 **v5.1.0** — Operating rule 1 added: **nothing touches a live network without
 explicit user permission** (read-only by default; PoCs run on local forks/anvil,
 never against live state; no broadcasting without per-task approval). Added to
@@ -33,7 +39,7 @@ be trusted on mainnet is a liability, not an auditor.
 | § | Section | Use it for |
 |---|---|---|
 | 1 | Prime directive and scoring | framing |
-| 2 | Mode selection | the very first decision |
+| 2 | Mode selection & guided scope | first decision; auto-scope for users who haven't decided |
 | 3 | The four modes in detail | scoping |
 | 4 | Operating rules | non-negotiable, always |
 | 5 | Phase 0 — Recon and baseline | commands you actually run |
@@ -112,6 +118,75 @@ Rules:
   audit rank 1 fully before reading rank 5 at all.
 - **C** and **D** still require §7 (invariant) and §12 (gate). There is no
   shortcut that skips the gate.
+
+### 2.1 Guided scope — when the user doesn't know what to audit (default for non-technical buyers)
+
+**Trigger:** the user says "audit my project" with no scope, says "I don't
+know where to look", is clearly non-technical, or the repo has 50+ contracts.
+Do **not** stall and do **not** ask an open-ended question — do the recon,
+then present a scope card and get one answer.
+
+**Step 1 — recon first, silently (read-only, ~10 minutes of budget).** Run §5.1
+mechanically: file census, toolchain, deploy picture, test suite size. Then
+tier every in-scope file by blast radius (§5.2):
+
+| Tier | Meaning | Coverage |
+|---|---|---|
+| **T1 — holds/mints/moves money, upgrade & auth authority, accounting, oracles, callbacks** | the places audits pay for | full audit, every function |
+| **T2 — everything else reachable from T1** | supporting logic, libraries, adapters | full read, invariant check |
+| **T3 — candidates to skip** | pure views, mocks, test helpers, generated code, dead/deprecated modules | listed by name; skipped only with user's word |
+
+**Step 2 — speak plain language, then ask ONE question.** Present the scope
+card exactly like this (no jargon, one line per cell):
+
+```
+WHAT YOUR PROJECT IS (from the code): [one paragraph a founder can read]
+
+WHAT I'LL AUDIT DEEPLY (T1): Vault.sol, Strategy.sol, … (~X files, ~Y lines)
+WHAT I'LL READ NORMALLY (T2): … (~N files)
+WHAT I'D SKIP (T3): mocks/, some pure helpers (~M files) — zero money moves through them
+
+THREE WAYS TO PROCEED
+  (a) RECOMMENDED — risk-based audit (T1+T2 fully, T3 skipped). Best value per dollar.
+  (b) FULL AUDIT — every file audited, then a ranked "where is the real risk" shortlist.
+      Costs more; no surprises; right before a launch or a big TVL jump.
+  (c) CUSTOM — tell me files/areas to exclude or emphasize.
+```
+
+Rules for the card:
+
+- **Never let the user skip T1 silently.** If they ask to skip T1 (vault,
+  upgrade path, mint, admin), re-ask once with the blast radius stated in one
+  sentence: "Vault.sol holds all user funds and can be upgraded by the
+  multisig — skipping it means no guarantee on the funds themselves. Sure?"
+  One re-ask; if they still say skip, it is recorded and named in the report —
+  their call, on the record.
+- **"Harmless" is not your verdict to make unilaterally.** T3 files may be
+  skipped only with the user's explicit ok (or silence = (a) default, stated
+  out loud). The report names every skipped file and why — a skip is a
+  decision the reader must see, not an omission.
+- **Non-technical users get analogies, not jargon.** "T1 is the vault and the
+  locks on the doors; T3 is the lobby furniture" beats "custody surface".
+- **One question, one answer, then work.** No interrogation. If they answer
+  anything unclear, take (a) and say so — do not loop.
+
+**Step 3 — record it.** Scope card, user's choice, and the skip list go in the
+report header (§16), and the coverage ledger (§8) honors them: skipped files
+appear as `out-of-scope (user-approved, <date>) — <reason>`. Unread T1 rows
+remain "partial audit" failures; approved T3 skips are not.
+
+**Step 4 (full-audit mode only) — the risk map.** When the user chose (b),
+after the sweep produce a ranked shortlist: every confirmed finding ordered by
+`capital at risk × exploitability`, then every *suspicious-but-unproven*
+cluster ranked the same way, then an explicit list of what was clean. The
+user's question after a full audit is never "what did you find?" but "where
+is the real risk?" — answer that directly, in one page, on top.
+
+**Bottom line for the model:** scoping is part of the audit, not
+pre-paperwork. A buyer who cannot articulate scope gets a decision-ready
+scope card and a recommendation — or a full audit with a risk-ranked verdict —
+instead of silence, stall, or an invoice-shaped surprise. The worst audit is
+the one that audits the wrong 20% of the repo and calls it done.
 
 ## 3. The four modes in detail
 
@@ -2208,6 +2283,8 @@ advisory with no reachable call path.
 [ ] No transaction was broadcast to any live network without explicit user
     approval; every PoC ran locally or on a fork (Operating rule 1)
 [ ] Mode and scope stated, with the file list in and out of scope
+[ ] If guided scope was used: scope card shown, user's choice recorded, all
+    skips user-approved and named (§2.1)
 [ ] Coverage ledger complete; funnel reported; no `unread` in the top ranks
 [ ] Trust model, asset map, and privilege matrix produced
 [ ] Signing/authority surface inventoried: multisig thresholds, modules, guards,
