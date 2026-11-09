@@ -6,11 +6,13 @@ blockchain systems: EVM/Solidity and Sui/Move. Built for AI coding agents
 false-positive-resistant security assessments** — not a list of
 maybes.
 
-**Current version: 5.2.0 (2026-11-09)** — v5.2.0 adds **§2.1 Guided scope**: the
-agent scopes the audit itself (plain-language scope card; recommended risk-based /
-full audit / custom; skips only with your explicit permission; full audits end with
-a risk-ranked "where is the real risk" shortlist). v5.1.0 added Operating rule 1
-(live-network safety). v5.0.0 was rebuilt against the verified
+**Current version: 6.0.0 (2026-11-09)** — reorganized for the **open SKILL.md
+(Agent Skills) standard**: `SKILL.md` is now a lean 282-line entry point and the
+deep material lives in `references/` (progressive disclosure, loaded on demand) —
+verified to work across Claude Code, Codex CLI, Cursor, VS Code Copilot, Gemini
+CLI and other compatible agents. Frontmatter: `name`/`description` (662 chars,
+limit 1024), `metadata.version`. v5.2.0 added **§2.1 Guided scope**; v5.1.0 added
+Operating rule 1 (live-network safety). v5.0.0 was rebuilt against the verified
 2024–2026 incident record (OWASP Smart Contract Top 10:2026, 122 deduplicated
 2025 smart-contract incidents ≈ $905M, plus KelpDAO ~$292M in Apr 2026).
 
@@ -64,8 +66,27 @@ says so in the report.
 
 | File | Purpose |
 |---|---|
-| `SKILL.md` | The skill itself — method, phases, playbooks, case studies, references |
+| `SKILL.md` | Entry point (282 lines) — frontmatter, how to read the skill, minimum viable pass, §1–§4 (prime directive, modes, guided scope, operating rules) |
+| `references/01-audit-method.md` | Phases 0–10: recon → trust model → invariants → coverage ledger → lenses → PoC → gate → report |
+| `references/02-tooling-and-poc.md` | Grep sweep, tool cheatsheet, PoC recipes, storage-layout diffs |
+| `references/03-evm-playbooks.md` | EVM/Solidity subsystem playbooks (ERC-4626, v4 hooks, EIP-7702, cross-chain DVN, multisig supply chain, …) |
+| `references/04-move-sui-and-escrow.md` | Move/Sui model + escrow/factory/quest payout audits |
+| `references/05-dependency-and-supply-chain.md` | OZ/Vyper/compiler advisories, vendored deps, KMS/MPC/signing infra |
+| `references/06-cross-checks.md` | Six cross-contract graphs, exploit economics, budget discipline |
+| `references/07-appendices-cases-references.md` | Invariant catalog, severity calibration, final checklist, **15 verified 2024–2026 incident case studies**, sources |
 | `README.md` | This file |
+
+Total: ~2,600 lines, organized so an agent loads only the depth it needs.
+Section numbers (§N) are global across the skill.
+
+## What's new in 6.0.0 (from 5.2.0)
+
+- **Open SKILL.md standard compliance**: `SKILL.md` trimmed to a lean entry
+  point; deep content moved to `references/01–07` (progressive disclosure).
+- **Frontmatter fixed**: `version` moved under `metadata`; description trimmed
+  to 662 chars (limit 1024); plain ASCII-safe scalars.
+- All internal cross-references (§N) verified programmatically across files;
+  every referenced section exists in the skill.
 
 ## What's new in 5.0.0 (from 4.1.0)
 
