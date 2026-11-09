@@ -1,7 +1,7 @@
 ---
 name: smart-contract-security-audit
-description: Evidence-gated smart-contract and blockchain security auditing for EVM/Solidity (proxies, ERC-4626 vaults, strategies, staking/rewards, AMMs, Uniswap v4 hooks, lending, permits/Permit2, governance, bridges, multisig, escrow/factory/quest payout systems) and Sui/Move (capability and object authority, entry boundaries, node/execution, verifier, framework invariants, DeepBook-style DEX, key-server, bridge). Covers compiler and EVM-target verification, upgrade and storage-layout diffs, executable grep sweeps, coverage-ledger and multi-lens recall passes, real-exploit PoC replication, Foundry PoCs with negative controls, false-positive elimination, OWASP SC Top 10 classification, and audit-grade reporting. Use for full-repo audits, PR/diff audits, single-module reviews, and adversarial verification of someone else's finding.
-version: 4.1.0
+description: Evidence-gated smart-contract and blockchain security auditing for EVM/Solidity (proxies, ERC-4626 vaults, strategies, staking/rewards, AMMs, Uniswap v4 hooks, lending, permits/Permit2, governance, bridges, cross-chain messaging with DVN/verifier-threshold configuration, multisig and signing supply chains, EIP-7702 account abstraction, transient storage, escrow/factory/quest payout systems) and Sui/Move (capability and object authority, entry boundaries, node/execution, verifier, framework invariants, DeepBook-style DEX, key-server, bridge). Covers compiler and EVM-target verification, upgrade and storage-layout diffs, executable grep sweeps, coverage-ledger and multi-lens recall passes, real-exploit PoC replication, Foundry PoCs with negative controls, false-positive elimination, OWASP SC Top 10:2026 classification, and audit-grade reporting. Use for full-repo audits, PR/diff audits, single-module reviews, and adversarial verification of someone else's finding.
+version: 5.0.0
 ---
 
 # Smart Contract Security Audit
@@ -9,6 +9,16 @@ version: 4.1.0
 Companion skills: `legacy-solidity-audit-harness` (solc < 0.8, get a runnable
 Foundry substrate first), `foundry-invariant-gap-audit` (a green invariant suite is
 a *map of what is not tested*). Use those instead of re-deriving their ground.
+
+**v5.0.0 — verified against the live record (Nov 2026).** The 2024–2026 incident
+cycle rewrote the loss distribution: ~$3.4B total stolen in 2025 (~$905M in
+smart-contract-attributed losses across 122 deduplicated 2025 incidents, per the
+OWASP Smart Contract Top 10:2026), led by Bybit (~$1.5B, signing supply chain),
+Cetus (~$223M, Move shift-bound), Balancer V2 (~$128M, rounding direction), and
+KelpDAO (~$292M, 1-of-1 DVN bridge configuration, Apr 2026). §21.14–§21.16,
+§24.6–§24.7, §26, §29, and §30 were rebuilt from those post-mortems; the rest of
+the method is unchanged. Every CVE/advisory in this file is a *starting point* —
+confirm against the live databases in §30 before citing it.
 
 ---
 
@@ -39,12 +49,13 @@ a *map of what is not tested*). Use those instead of re-deriving their ground.
 | 21 | EVM domain playbooks | per-subsystem attack classes |
 | 22 | Move / Sui playbooks | object-capability model |
 | 23 | Escrow, factory, quest payouts | multi-token custody |
-| 24 | Version matrix — dependency and compiler | verified advisories |
+| 24 | Dependency, compiler, and supply-chain matrix | verified advisories |
 | 25 | Cross-contract reasoning | the six graphs |
 | 26 | Economic exploit analysis | is it worth doing |
 | 27 | Context and budget discipline | stop conditions |
 | 28 | Appendices | catalogs and final checklist |
-| 29 | References | sources |
+| 29 | Incident case studies 2024–2026 | verified post-mortems to steal from |
+| 30 | References | sources |
 
 ---
 
@@ -101,7 +112,9 @@ Rules:
 ### Mode A — Full repository
 
 In scope: every production contract that holds value, moves value, gates
-access, or determines accounting. Out of scope by default: mocks, test helpers,
+access, or determines accounting — **plus the configuration that authorizes it**
+(verifier/DVN sets, multisig composition, signing policy; §21.15/§21.16).
+Out of scope by default: mocks, test helpers,
 `script/`, `test/`, vendored `lib/` (except where a *modified* vendored copy is
 suspect — see §24.4), generated code, interfaces with no implementation.
 
@@ -223,6 +236,15 @@ known bug, does the EVM target match the chain that will actually run the code,
 and does the deployed bytecode recompile from the source you are reviewing?
 (§24.6.)
 
+**Then map the non-code attack surface — this is where 2025–2026 losses lived.**
+If the protocol holds value across a bridge, a multisig, or a signing service,
+record the configuration itself, not just the contracts: cross-chain verifier/
+DVN sets and thresholds (§21.15), multisig signer composition, threshold,
+enabled modules, guards, and the signing UX path (§21.16), and any KMS/HSM or
+off-chain signer that can authorize asset movement (§24.7). A 1-of-1 verifier
+or a blind-signed delegatecall is a Critical finding even when every line of
+Solidity is clean.
+
 ### 5.2 Triage: find the money before reading the math
 
 Rank every in-scope contract by blast radius, highest first:
@@ -305,7 +327,17 @@ you do not yet understand the system.
 List every boundary that code crosses: on-chain/off-chain, proxy/implementation,
 vault/strategy, strategy/external protocol, bridge source/destination, factory
 /instance, user-supplied address / hardcoded address, calldata / storage,
-module / shared state, relayer / protocol, keeper / contract.
+module / shared state, relayer / protocol, keeper / contract, RPC/CDN/frontend
+serving the signers (§21.16), KMS/HSM authorizing the signer (§24.7).
+
+**Cross-chain boundaries deserve their own enumeration.** For each bridge or
+messaging integration, record: verifier/DVN count and threshold, verifier
+operator independence, what data source the verifier reads (RPC set), failover
+order under outage, who can add/remove/replace a verifier, whether the set is
+behind a timelock, and whether the receiver validates source chain + source
+address + endpoint (§21.15). KelpDAO lost ~$292M in 46 minutes because a
+1-of-1 DVN plus poisoned RPC sources was treated as "configuration", not attack
+surface. It is attack surface.
 
 ### 6.2 Asset and liability map
 
@@ -350,7 +382,13 @@ ones worth challenging every time: oracle honest and fresh; admin trusted; token
 is a standard ERC20 (no fee-on-transfer, no rebasing, no callbacks, no
 surprising `decimals`); strategy cannot reenter; validator set honest; keeper
 is not adversarial; off-chain signer is not malicious or replayable; the code
-being audited is the code that is deployed.
+being audited is the code that is deployed; **cross-chain verifier set is
+honest, redundant (never 1-of-1), and independent of the relayer it checks**;
+**the multisig signing path cannot be subverted by UI/CDN compromise**;
+**dependencies carry lockfile SHAs and the vendored source matches upstream**.
+Treat any assumption you cannot test as unverified, and say so in the report —
+"trusted admin" is not an assumption you can ship to users without naming the
+blast radius (§15.1).
 
 ## 7. Phase 2 — Invariant ledger
 
@@ -438,6 +476,7 @@ Dispatch each lens over the same file set, with a fresh context:
 | L5 Economics | can a rational actor profit, and how much does it cost to try? | MEV, sandwich, oracle, rounding profit |
 | L6 Lifecycle | is this transition legal from *every* reachable state and time? | epoch/timestamp/state-machine bugs |
 | L7 Domain | which subsystem playbook (§21/§22/§23) applies, and what is its known bug list? | domain-specific |
+| L8 Configuration & supply chain | is the *deployment* authorized correctly — DVN/verifier thresholds, multisig modules/guards, signing path, vendored deps vs upstream? | KelpDAO/Bybit/Resolv-class failures |
 
 Give each lens the coverage ledger rows for its files so it knows the surface,
 but tell it to form its **own** model — do not hand it other lenses'
@@ -520,7 +559,7 @@ templates. A PoC that merely shows "the call does not revert" proves nothing.
 **Before building a PoC from scratch, check whether someone already built it.**
 For every bug class you suspect, find a real exploit of that class and adapt its
 harness — you inherit the fork setup, the interfaces, and the assertion style,
-and you stop guessing at the attack sequence. [DeFiHackLabs] (§29) holds thousands
+and you stop guessing at the attack sequence. [DeFiHackLabs] (§30) holds thousands
 of them, indexed by date and root cause:
 
 ```bash
@@ -528,7 +567,9 @@ forge test --contracts src/test/<YYYY-MM>/<NAME>_exp.sol -vvv   # reproduce a kn
 # root-cause index: DeFiHackLabs-Incident-Explorer/rootcause_data.json
 ```
 
-The taxonomy in that index is also a recall aid: *Logic Flaw, Business Logic
+The taxonomy in that index is a recall aid — and so are the verified 2024–2026
+case studies in §29, which are the classes that actually paid out this era.
+Use both: *Logic Flaw, Business Logic
 Flaw, Bad Reflection, Access Control, Unsafe Math, Faulty Oracle, Incorrect
 dividends calculation, Arbitrary External Call, unverified external call, lack
 of input validation, slippage protection, unsafecast, storage-slot collision,
@@ -647,6 +688,16 @@ privileged or compromised role ⇒ cap at High unless the role is
 plausibly reachable. Requires enormous capital ⇒ cap one level and say why.
 Not profitable after gas ⇒ do not report above Low.
 
+**Configuration is a code path.** A deployment or configuration choice that
+permits unauthorized mint/release is Critical even with zero buggy lines: a
+1-of-1 verifier/DVN on a bridge (KelpDAO ~$292M), a multisig whose signers can
+be blind-signed into an implementation swap (Bybit ~$1.5B), a verifier key held
+by one party with no anomaly checks (Resolv ~$25M), or anything with `chainId:
+0` semantics in a high-value signature. Rate the path, not the artifact it
+lives in. Conversely, if the protocol's only defense is "the admin is honest",
+say that explicitly and rate the admin's blast radius — do not launder it into
+an Info.
+
 **HIGH+ mode** (when the user asks for Critical/High only): report only those
 two, and route everything else to an explicit "below the requested threshold"
 list so nothing is silently dropped.
@@ -665,22 +716,36 @@ reasoning-only` caps at Low.
 
 ### 15.4 Classification — OWASP Smart Contract Top 10:2026
 
-Tag every reported finding with its OWASP SC category (§29). It gives the report
+Tag every reported finding with its OWASP SC category (§30). It gives the report
 a citable, current vocabulary and it corrects a weighting error older audit
 methodologies carry: **reentrancy is not the main event any more.**
 
-| # | Category | 2025 signal |
+The 2026 edition is forward-looking, derived from 2025 incident data:
+**122 deduplicated smart-contract incidents, ≈$905.4M in losses** (OWASP SC
+Security project). For scale, the largest single incidents now live one layer
+below the code: Bybit ~$1.5B (Feb 2025, signing supply chain) and KelpDAO
+~$292M (Apr 2026, bridge configuration) — both access-control-class failures,
+which is why §21.15/§21.16 exist.
+
+| # | Category | 2025 signal (verified) |
 |---|---|---|
-| SC01 | Access Control | highest dollar loss, ~30 incidents |
-| SC02 | Business Logic | highest *incident count*, ~58 — exploit logic, not syntax |
-| SC03 | Price Oracle Manipulation | includes spot-price and stale-round reads |
-| SC04 | Flash Loan–Facilitated | an amplifier, not a root cause — name the root cause too |
-| SC05 | Lack of Input Validation | bounds, casting, unvalidated callbacks |
-| SC06 | Unchecked External Calls | return values ignored, swallowed failures |
-| SC07 | Arithmetic Errors | **not** overflow: wrong rounding direction, divide-before-multiply, precision loss. Stays in range, compiles clean, still wrong |
-| SC08 | Reentrancy | **demoted to #8.** Now mostly *cross-contract* and *read-only*, not same-function |
-| SC09 | Integer Overflow/Underflow | largest dollar total in 2025 (~29% of all losses) — but almost entirely **non-EVM** (Cetus, §22.10). Solidity 0.8 closed the EVM half |
-| SC10 | Proxy & Upgradeability | newer category; uninitialized implementations, layout breaks |
+| SC01 | Access Control | #1 by loss. Cork Protocol ~$12M (v4-hook callback missing `msg.sender` auth + stale dependency); upgrade/init takeovers; one layer down, Bybit ~$1.5B blind-signed delegatecall |
+| SC02 | Business Logic | #2, highest *incident count* — design rules broken with clean code. Solv BRO reentrant double-mint ~$2.7M; 1inch Fusion v1 calldata underflow ~$5M; GMX $42M |
+| SC03 | Price Oracle Manipulation | Makina ~$5.1M (flash-loaded Curve DUSD/USDC oracle); YieldBlox ~$10.97M (VWAP); Moonwell ~$1.8M (cbETH config) |
+| SC04 | Flash Loan–Facilitated | an amplifier, not a root cause — Balancer V2, Cetus, Makina all rode it; name the root cause too |
+| SC05 | Lack of Input Validation | bounds, casting, unvalidated callback/cross-chain inputs; Cork's attacker-crafted callback data; YO Protocol ~$3.71M (Jan 2026) |
+| SC06 | Unchecked External Calls | GMX `_transferOutETH` low-level call (the re-entry vector); CrossCurve ~$3M Axelar receiver w/o gateway check; 1inch settlement suffix assembly |
+| SC07 | Arithmetic Errors | **not** overflow: rounding direction and precision. Balancer V2 ~$128M (`_upscaleArray`, EXACT_OUT batchSwaps); Bunni $8.4M (v4-hook withdrawal rounding). Checked arithmetic does nothing here |
+| SC08 | Reentrancy | **demoted to #8.** GMX $42M (cross-contract, bypassing per-contract `nonReentrant`); Solv BRO $2.7M double-mint |
+| SC09 | Integer Overflow/Underflow | TrueBit ~$26.4M (Solidity 0.6.10, price wrapped to ~0); Cetus ~$223M (Move silent `<<` truncation) — overwhelmingly **non-EVM**; Solidity 0.8 closed the EVM half |
+| SC10 | Proxy & Upgradeability | newer category; uninitialized implementations, layout breaks — and the implementation-swap-by-signed-delegatecall class (Bybit) |
+
+Honourable mentions (not ranked, stay in your sweep): **permit front-running &
+nonce DoS**; **front-running/MEV**; **cross-chain MEV** (Symbiosis, Aug–Oct
+2025, ~$5.27M, source-chain leakage → destination-chain sandwich); **DoS via
+unbounded loops/state bloat**; **governance-specific vectors** (rushed proposals,
+flash-loan voting power, timelock bypass); **cryptographic/signature-scheme
+misuse** (ambiguous signing, replayable cross-domain auth).
 
 Ordering consequence for your sweep: **access control** and **business logic**
 outrank reentrancy, which is why §9 already runs Authority (L1) and Accounting
@@ -788,6 +853,15 @@ rg $S 'constructor\s*\(' -A3 | rg -v '_disableInitializers|_getInitializableStor
 rg $S 'DEFAULT_ADMIN_ROLE|_setRoleAdmin|grantRole|renounceRole|renounceOwnership'   # role graph
 rg $S 'CREATE2|create2|new .*salt|computeAddress'                                # deterministic deployment
 rg $S 'oracle|rewardsStrategy|setPool|setController' -n                           # mutable trust roots
+# --- v5.0 additions (2024-2026 incident-driven) ---
+rg $S 'tstore|tload|TSTORE|TLOAD|ReentrancyGuardTransient|TransientStorage'      # transient storage (reentrancy-guard semantics, clearing bugs)
+rg $S 'block\.prevrandao|prevrandao\b'                                           # randomness post-Merge
+rg $S 'lzReceive|onOFT|_lzReceive|ILayerZeroEndpoint|verifyMessage|executeMessage|IInterop|AxelarExecutable|processMessage|CCIPReceiver|tokenBridge'  # cross-chain receiver surfaces — §21.15
+rg $S 'setDVNs|setConfig|setEnforcedOptions|dvns|confirmations\['                # DVN/config surfaces (config findings, not code)
+# (selfdestruct/delegatecall already covered above — do not add a duplicate sweep)
+rg $S 'unchecked\s*\{[^}]{0,400}<{1,3}[^}]*\}'                                    # shift inside unchecked (Move-style bug class in Solidity)
+rg $S '<<|>>'                                                                     # shift ops — re-derive every bound by hand
+rg $S 'mulDiv|fixedPoint|FixedPointMath|wadMul|rayMul|fullMul|checked_shlw'      # fixed-point math libraries — Cetus/Balancer class
 ```
 
 Then the questions that turn pointers into findings:
@@ -802,6 +876,19 @@ Then the questions that turn pointers into findings:
   share/debt/reward/fee formula — order of operations is SC07 arithmetic, and
   checked arithmetic will not flag it. List each site with its rounding
   direction and who it favours.
+- **Every rounding site in a batch/scale path** (`_upscale`, `batchSwap`,
+  `preview*`, `convertToShares`) — fuzz the rounding direction across the
+  configured fee tiers and the *lowest* liquidity the pool can legally have
+  (expired pause windows, wei-level reserves). Balancer lost ~$128M to a
+  1-wei direction error in exactly this corner.
+- **Every `<<` / `>>` against a hand-written mask or limit constant** — re-derive
+  the bound from the *type width*, not the code (Cetus `checked_shlw`, §22.10).
+- **Every cross-chain receiver** — name the verifier/DVN set and threshold that
+  authorizes its messages, and who can change that set. If the answer is "1-of-1"
+  or "the same party that relays", it is a Critical candidate (§21.15).
+- **Every multisig / Safe in the authority chain** — enumerate modules, guards,
+  fallback handlers, and delegatecall targets; ask what a *blind-signed* quorum
+  transaction can do (§21.16).
 
 ## 18. Tool cheatsheet
 
@@ -823,6 +910,11 @@ slither . --print human-summary
 slither . --detect reentrancy-eth,uninitialized-storage,suicidal,controlled-delegatecall
 slither-check-upgradeability <path/to/impl.sol> <ContractName> --proxy <Proxy>
 semgrep --config=slither sol/ --severity high
+aderyn .                                     # Cyfrin Rust analyzer — different AST passes, catches what Slither misses
+
+# symbolic execution + formal verification (high-value on accounting/rounding)
+halmos --function test_VaultExploit -vv      # bounded symbolic tests, Foundry-native
+# certoraRun (commercial) for production CVL specs; echidna . --contract Vault --config echidna.yaml for 10M+-run campaigns
 
 # tests + profiling
 forge test -vvv --gas-report
@@ -1245,6 +1337,9 @@ flag, and nonce-per-call schemes. Check ERC-4337: `validateUserOp` reentrancy
 userOp, dead-gas / no-op operations to grief the bundler, storage collision
 across the account and its modules, and paymaster-validity windows.
 
+**EIP-7702 is not this.** For delegated-EOA audits use §21.14 — replay/nonce
+and storage-namespacing semantics differ fundamentally from 4337 modules.
+
 ### 21.12 NFTs and vote-escrow NFTs
 
 Flow: `lock -> checkpoint -> slope/bias -> epoch -> transfer -> attach/vote ->
@@ -1310,6 +1405,202 @@ Attack classes:
   hook examples are written against. Re-check accounting under each.
 - **ERC-6909 allowances.** Standing claims inside the `PoolManager carry their
   own allowance/infinite-flag semantics — audit them like ERC-20 approvals.
+
+### 21.14 Account abstraction and EIP-7702
+
+EIP-7702 (Pectra, live on mainnet May 2025) lets an EOA *delegate its code* to a
+contract by signing an authorization tuple `(chain_id, address, nonce)`. The
+delegated account then executes the delegate's code **in the EOA's context** —
+same storage, same balance, same `msg.sender` semantics for outgoing calls. One
+signature can therefore redefine what the account *is*, not just move one asset.
+
+What the live record shows (as of late 2026):
+
+- **>600,000 accounts delegated to on-chain sweeper contracts**; >78% of
+  sampled delegations were malicious, averaging ~12 authorizations per
+  batched transaction, driven largely by automated exploitation of leaked
+  private keys ([arXiv 2610.41153](https://arxiv.org/html/2610.41153)).
+- **EERA — EIP-7702 Ether Redirection Attack**: delegate to an ETH sweeper, and
+  *every subsequent ETH transfer to the victim is auto-redirected* passively —
+  no further victim interaction needed. `chain_id: 0` authorizations are valid
+  on every chain, and a delegated contract can bump its own nonce to
+  invalidate in-flight revocations.
+- **63% of sampled 7702 authorization transactions** were tied to malicious
+  contracts; >$2.3M confirmed thefts (USENIX Security 2026 research, reported
+  [Aug 2026](https://www.tradingview.com/news/newsbtc:db38b61bf094b:0-eip-7702-wallet-delegation-faces-scrutiny-after-phishing-research/)).
+- **Oct 2026 (reported)**: an exchange hot-wallet incident in which a signing
+  service was induced to sign 50 EIP-7702 authorization "messages that are not
+  transactions" for the wallet, installing an attacker sweeper that persisted
+  on-chain independently of any withdrawal halt; the MPC quorum had no usable
+  revocation path ([Halborn](https://www.halborn.com/blog/post/binance-hack-report-signing-service-eip-7702-mpc)).
+  Treat any high-value MPC/KMS that can be induced to sign authorization tuples
+  as having that exact failure mode.
+
+Audit checklist for any 7702-delegate implementation (or an EOA-delegation
+flow in an AA wallet):
+
+1. **Storage is namespaced.** A 7702 delegate shares the EOA's storage with
+   every *other* delegate that account may ever sign for. Require ERC-7201
+   namespaced layout (`@openzeppelin/contracts/utils/structs/EnumerableSet`-
+   style or `ERC1967Utils`), never bare slots. Two delegates that disagree on
+   slot meaning is silent corruption.
+2. **Entry points authenticated.** Because code runs in the EOA's context, any
+   externally callable function in the delegate is a function on the *account*.
+   Sweep/withdraw/upgrade functions gated by nothing (or by `msg.sender ==
+   owner` where `owner` is a stale slot from the EOA's prior state) are direct
+   theft paths for anyone who can reach the delegated account.
+3. **Revocation semantics defined.** Delegation nonce is per-account;
+   revocation = new tuple `(chain_id, address(0), nonce)`. Check whether your
+   flow can bump the nonce between revocation signing and inclusion (CREATE in
+   delegated code does). A high-value deployment must document revocation, or
+   the signer must accept that it may never be un-delegated cleanly.
+4. **`chain_id` discipline.** `chainId: 0` means "valid everywhere" — fine for
+   portable convenience code, unacceptable for value-moving delegations.
+   Flag any high-value authorization that permits 0.
+5. **4337 interaction.** If the same contract serves as an ERC-4337 account
+   implementation, audit `validateUserOp` for reentrancy through the EntryPoint,
+   handleOps/validation-scope violations, opcode-based reputation checks, and
+   paymaster validity windows. The EntryPoint can call back into the account
+   *before* the user's ops are settled — treat it as a callback surface.
+6. **Batching ≠ an excuse.** 7702 + multicall batches approvals, transfers, and
+   the delegation itself into one confirmation. Review the *combined* effect of
+   the worst-case batch the delegate enables; a delegate that is individually
+   safe but composable into "approve-max + transfer-all" is a drain tool.
+7. **4337 EntryPoint version.** Confirm which EntryPoint (0.7 vs 0.8), the
+   sender/nonce assumptions it makes, and that your delegation does not assume
+   a different nonce domain than the EntryPoint enforces.
+
+For EOA delegation *targets* you are not auditing (user-facing wallet code),
+the auditable surface is your dApp's signing UX: flag any request that signs a
+7702 tuple bundled with token approvals, and any flow that hides a delegation
+behind a batch of innocuous-looking calls.
+
+### 21.15 Cross-chain messaging and bridge configuration
+
+The single largest DeFi loss of 2026 was not a smart-contract bug. **KelpDAO
+(18 Apr 2026, ~$292M, 116,500 rsETH, 46 minutes, likely Lazarus/TraderTraitor)**:
+a 1-of-1 LayerZero DVN was the sole verifier for inbound bridge messages; the
+attacker compromised/poisoned the RPC sources that DVN read, launched a DDoS to
+knock out the honest RPCs, and the failover was to attacker-controlled nodes.
+The verifier approved a forged "deposit confirmed" message; the OFT
+contract complied, minting 116,500 rsETH; **Aave, SparkLend and Fluid froze
+rsETH markets within hours; >$13B of TVL left the sector in two days**
+([Halborn](https://www.halborn.com/blog/post/explained-the-kelp-dao-hack-april-2026),
+[LayerZero/Cryptonews](https://cryptonews.com/news/layerzero-lazarus-kelp-dao-exploit/)).
+
+Separately, **CrossCurve/EYWA (Feb 2026, ~$2.8–3M)** drained funds on multiple
+chains because its Axelar receiver never verified the gateway/source chain —
+forged cross-chain messages passed validation and released funds
+([CCN](https://www.ccn.com/education/crypto/defi-hacks-exploits-causes-crypto-stolen-2026/)).
+And the canonical earlier class: **Wormhole (Feb 2022, ~$326M)** — a spoofed
+sysvar verification let one "guardian" attestation stand in for the full set.
+
+**Verifier/DVN configuration audit (mandatory for any cross-chain integration):**
+
+1. **Count and threshold.** Is the verifier set 1-of-1? That is a Critical
+   finding by itself, regardless of how good the code is — KelpDAO had been
+   told repeatedly by LayerZero to move to multi-DVN and did not. Record the
+   exact M-of-N, the operator identities, and whether any operator is the
+   protocol team itself (defeats independence).
+2. **What the verifier reads.** Enumerate the RPC/data sources, their failover
+   order, and what happens when *all* primary sources are unavailable. If
+   failover reaches an attacker-reachable or single-operator node, the
+   threshold is fiction. Ask for the incident-runbook for "source disagreement".
+3. **Who can change the set.** `setDVNs`, `setConfig`, `setEnforcedOptions`,
+   verifier-add/remove — which role, which timelock, which multisig, and can a
+   *single signer* shrink the threshold? An admin path that can reduce M-of-N
+   to 1 is a takeover path, not configuration.
+4. **Receiver-side authentication.** For every `lzReceive` / `_lzReceive` /
+   `AxelarExecutable.execute` / `CCIPReceiver._ccipReceive` / Wormhole
+   `verifyMessage` implementation, prove: (a) the endpoint/gateway is the
+   hardcoded expected one; (b) the **source chain id** and **source address**
+   are validated (not merely "some valid message arrived"); (c) the payload's
+   domain separation binds chain, bridge id, and deploy epoch; (d) replay
+   protection — each message consumed at most once, with unordered nonce
+   domains handled correctly; (e) failure semantics — can a message be
+   retried and double-processed? is there a skip/skip/replay path?
+5. **Mint/burn conservation.** `destinationRelease <= validSourceLock`, each
+   message ≤ once (§28.1). Decimal conversion, token mapping table
+   governance, and what backs the minted side. A forged or replayed message
+   must be unable to mint more than was locked on the source.
+6. **Upgrade and pause authority for the bridge path.** Who can upgrade the
+   receiver, the OFT adapter, or the messaging endpoint behind it? Is a pause
+   real (stops in-flight messages) or cosmetic? Can messages *already in the
+   queue* still mint after a pause is enacted?
+7. **Cross-chain MEV.** Source-chain event leakage can front-run destination
+   execution before the mempool sees it (Symbiosis, Aug–Oct 2025, ~$5.27M).
+   For cross-chain settlement/arb flows, check whether commit–reveal, private
+   relays, or batching is used, and price the leakage into §26.
+8. **Liveness.** A halted verifier set = permanently stuck bridge funds. If
+   the protocol cannot both verify and recover (or timelock-upgrade), that is
+   a High liveness finding even without a theft path.
+
+Report verifier/config failures as findings with concrete attack paths:
+"*Party X (single DVN key, no timelock, insider of the relayer) can forge
+message M to mint/release N of asset A.*" — not as "operational risk".
+
+### 21.16 Multisig, signing supply chain, and blind signing
+
+**Bybit (21 Feb 2025, ~$1.5B, ~401k ETH — largest crypto theft ever)**: a Safe{Wallet} developer machine was compromised; malicious JavaScript was injected
+into `app.safe.global`; Bybit's signers approved what the UI showed as a
+routine cold→warm transfer, but the bytes they actually signed executed a
+delegatecall swapping the Safe's implementation for an attacker-controlled
+contract. The 3-of-X threshold was met; the signatures were valid; every
+signer was "authorized". FBI attributed it to Lazarus/TraderTraitor
+([BleepingComputer](https://www.bleepingcomputer.com/news/security/lazarus-hacked-bybit-via-a-breached-safe-wallet-developer-machine/),
+[The Hacker News](https://thehackernews.com/2025/02/bybit-hack-traced-to-safewallet-supply.html)).
+
+**WazirX (Jul 2024, ~$235M)** was the same vector. **Radiant Capital (Oct
+2024, ~$53M)**: signers' devices were compromised via malware that presented a
+*different* transaction simulation than the one that executed — blind signing
+again, hardware wallets included. **Resolv (Mar 2026, ~$23–25M)**: compromised
+AWS KMS key authorized an unauthorized USR mint. **Step Finance (Jan 2026,
+~$27.3M)**: treasury private-key compromise.
+
+The shared lesson: **the signature is not the security boundary; the path
+from intent to bytes is.** For any protocol in scope whose authority lives
+behind a multisig/Safe/MPC/KMS, audit:
+
+1. **On-chain configuration.** Threshold vs signer count; signers are EOAs vs
+   contracts (which contracts, and what can *they* do?); enabled Safe modules
+   (`enableModule` allows calling **any** address with **any** calldata —
+   enumerate them; a module is a permanent backdoor until disabled); guards
+   (the guard sees every transaction and can allow anything — audit the guard
+   code like an implementation); fallback handlers; `DELEGATECALL` reachability
+   from the Safe; 4337 modules.
+2. **What a blind-signed quorum transaction can authorize.** Enumerate every
+   delegatecall target reachable through modules/guards/fallback; the union is
+   "everything". Any protocol whose pause/upgrade/treasury flow requires
+   blind signing without an independent simulation/verification step is
+   Bybit-shaped. Report as a finding with the concrete calldata an
+   attacker-injected UI would produce — this is SC01/SC10 territory, and it is
+   how the largest single loss in history happened.
+3. **Signer set drift.** Who added/removed signers, when, with what tooling?
+   A signer added by a single other signer weeks before a compromise is the
+   Bybit/Radiant pattern. Diff the signer set against its own history where
+   available.
+4. **MPC/KMS policy.** For hot wallets: which transaction classes can the
+   KMS sign without human approval (fee sweeps are usually fine; raw
+   `eth_sign`/authorization tuples are not)? Resolv and the Oct-2026 exchange
+   incident both trace to a signer that could be induced to sign outside its
+   intended class. Check usage logging, anomaly alerts, and the *actual*
+   authorization policy, not the marketing one.
+5. **Frontend/CDN/build integrity.** If the signing UI is served over a CDN,
+   who controls the CDN credential; is the bundle signed/hash-pinned (SRI);
+   is there sub-resource integrity on the wallet connector; are npm
+   dependencies lockfile-pinned with provenance (`npm audit`, provenance
+   attestations, or a lockfile diff review in CI)? The Sept-2025 `chalk`/
+   npm supply-chain incident (18 packages, >2B weekly downloads hooking
+   `window.ethereum`) shows the drainer path is now one maintainer phish away.
+6. **Revocation runbooks.** For anything delegable (Safe modules, 7702
+   tuples, 4337 session keys, KMS grants): can the protocol stop a malicious
+   signer/delegate *faster than* the attacker acts? Bybit could not — the
+   delegation (or in their case the swapped implementation) was already
+   executing on-chain. If the answer is "no", rate the worst case, not the
+   average case.
+
+None of this is "out of scope — operational". If it authorizes asset
+movement, it is in scope, and the Bybit number is the calibration.
 
 ## 22. Move / Sui playbooks
 
@@ -1528,11 +1819,13 @@ Always compare `factory.escrows[questId]` and `factory.escrowAdmin[questId]`
 against the deployed instance's real authorization model. Any desynchronization
 between the two is a priority finding.
 
-## 24. Version matrix — dependency and compiler
+## 24. Dependency, compiler, and supply-chain matrix
 
 OZ Contracts is inherited as **source**, so a vendored or modified copy is
 *your* code and inherits *your* bugs. Audit usage with the same rigor as custom
-code.
+code. The same now goes for the *toolchain* and the *signing supply chain* —
+2025 proved an honest contract compiled by a buggy compiler, and an honest
+multisig driven by a subverted UI, are both drainable.
 
 **This table is a starting point, not current.** Before citing any row, confirm
 against the live advisory list for the exact version in the lockfile:
@@ -1626,6 +1919,21 @@ Note that `viaIR` and the EVM version are *conditions* on many of these bugs —
 the same source can be safe under one codegen path and vulnerable under the other,
 so record both.
 
+Recent entries worth checking by name (verify affected/fixed ranges on the
+known-bugs list before citing — they move):
+
+| uid / blog | Introduced → fixed | Severity | Conditions | Failure |
+|---|---|---|---|---|
+| Transient storage clearing helper collision ([blog, 18 Feb 2026](https://blog.soliditylang.org/2026/02/18/transient-storage-clearing-helper-collision-bug/)) | 0.8.28 → **0.8.34** | **high** | `viaIR`, `evmVersion >= cancun` | generated tstore-clearing helper collides — reentrancy-guard and transient-storage semantics silently break; exactly the guards your L3 lens relies on |
+| Inheritance order reversal on storage-end warning ([blog, 8 Jun 2026](https://www.soliditylang.org/blog/)) | see known-bugs list | see list (miscompilation possible) | warning-3495 path, inheritance-heavy layouts | C3-linearized base-contract list reversed mid-compile — miscompilation or ICE |
+| Spill slot collision across mutual recursion ([blog, Jul 2026](https://www.soliditylang.org/blog/)) | see known-bugs list | see list | `viaIR` | two live variables in mutually recursive functions share a stack slot — cross-function memory corruption at the codegen level |
+| Misordered named parameters in `require` with custom errors ([blog, 10 Sep 2026](https://blog.soliditylang.org/2026/09/10/misordered-named-parameters-in-require-with-custom-errors-bug/)) | 0.8.26 → **0.8.37** | very low | `viaIR` | error arguments ABI-encoded in call-site order, not declaration order — breaks error decoding, not funds |
+| MemoryByteArrayElementDeleteClearsWholeWord (SOL-2026-5) | see known-bugs list | see list | — | `delete` on memory bytes-array element clears the whole containing word |
+
+Solidity itself is now versioned `argotorg/solidity` on GitHub (repo move), and
+releases run through 0.8.37 — when you fetch the known-bugs list, fetch it from
+the docs URL above, not from memory of an older checkout.
+
 **Vyper.** Correct Vyper source with a buggy compiler is still a drainable
 contract, and this class has a confirmed seven-figure track record:
 
@@ -1645,6 +1953,48 @@ Confirm `evm_version` in `foundry.toml`/`hardhat.config` matches the *actual*
 deployment chain, and that the explorer's verified source recompiles to the
 deployed bytecode under the stated optimizer/`viaIR`/EVM settings. If it does
 not, you are auditing a file the chain is not running.
+
+### 24.7 Signing infrastructure and dependency supply chain
+
+Not strictly a version matrix — but dependency-adjacent, and it produced the
+two largest Web3 losses of 2024–2026, so it is audited with the same rigor.
+
+**Supply chain of the code you review:**
+
+- Lockfile integrity: `package-lock.json`/`yarn.lock`/`soldeer.lock` pinned to
+  SHAs, not ranges; diff the vendored `lib/` against upstream (§24.4); check
+  npm provenance/signatures where published (`npm audit signatures` /
+  attestations).
+- The Sep-2025 `chalk` incident (18 compromised packages, >2B weekly
+  downloads, `fetch`/`window.ethereum` hooks stealing wallet transactions) and
+  the Dec-2023 Ledger Connect Kit incident are the template: one phished
+  maintainer → drainer code in everyone's dApp. If the repo ships a frontend
+  that signs, review the signing bundle path with the same suspicion as the
+  contracts.
+- CI: does the deploy pipeline build from the reviewed commit with pinned
+  toolchains, or does anything fetch unpinned `latest` artifacts at deploy time?
+
+**Signing infrastructure of the system you review:**
+
+- Inventory every signer that can move value or grant authority: multisigs,
+  MPC wallets, KMS keys, HSM policies, session keys, relayers, keepers.
+  For each: what exactly can it sign, under what policy, with what anomaly
+  detection, and how fast can it be revoked?
+- Blind-signing analysis: map every high-value signing path to what the human
+  signer *actually sees* vs what bytes result (§21.16). Hardware wallets do not
+  parse Safe calldata — that is the Bybit failure shape.
+- Authorization-tuple signing (EIP-7702): can this KMS/MPC be induced to sign a
+  delegation tuple? If yes, is there an "authorization tuples never" policy
+  enforced *by the signer*, not by convention? (Oct 2026 reported exchange
+  incident, §21.16.)
+- Revocation drills: has the team actually executed an emergency key rotation /
+  Safe module disable / delegation revocation under time pressure? A revocation
+  path that has never been run is a hypothesis, not a control.
+
+**Verdict rule:** any of the above that you cannot verify gets marked
+`unverified` in the trust model (§6), and it caps the audit's confidence
+statement. Name it in the report's limitations section (§16.2) — "signer
+infra unverified" is a real limitation, not a footnote.
 
 ## 25. Cross-contract reasoning
 
@@ -1682,7 +2032,16 @@ speculation. Compute and state:
 - **Gas** — and whether it exceeds the profit.
 - **Profit, in the asset, net** — after gas, slippage, and fees.
 - **Repeatability** — once, N times, or unbounded. A one-shot extraction of the
-  whole pool is more severe than a repeatable drip of 1 wei.
+  whole pool is more severe than a repeatable drip of 1 wei — **but 1 wei × 10⁶
+  swaps is not a drip, it is Balancer V2** (~$128M, Nov 2025): a rounding
+  direction error worth microseconds per batchSwap, weaponized across thousands
+  of swaps and flash-loan-amplified. Quantify the *compound*, not the unit, and
+  test it at the lowest legal TVL/liquidity the configuration allows (expired
+  pause windows, wei-level reserves, fee tier extremes), not at current TVL.
+  Trail of Bits' guidance from the post-mortem: "rounding must favour the
+  protocol" is no longer a sufficient invariant — it must be *proven by fuzzing
+  across configurations*, with the rounding guide's power-rounding rules as the
+  checklist.
 - **Atomicity** — one transaction, or does it need a sandwich, a victim
   transaction, a price move, or a specific block?
 - **Prerequisites** — victim liquidity, a specific oracle update, a state that
@@ -1774,7 +2133,19 @@ type confusion · creator-residual-admin in factories · compiler known-bug in t
 pinned build · `PUSH0`/EVM target unsupported on the deployment chain · verified
 source not matching deployed bytecode · hook permission-bitmap mismatch · hook
 return-data free-memory-pointer corruption · read of unsettled flash-accounting
-state · Move silent left-shift truncation in a hand-rolled bound check.
+state · Move silent left-shift truncation in a hand-rolled bound check ·
+verifier/DVN threshold at 1-of-1 on a value-carrying bridge · forged cross-chain
+message via poisoned RPC failover · cross-chain destination release without
+source+gateway validation · blind-signed delegatecall implementation swap
+(Safe/multisig UI injection) · EIP-7702 malicious delegation / EERA sweeper EOA
+· delegated-EOA nonce invalidation of in-flight revocation · Safe module/guard
+backdoor · KMS/MPC policy escape signing authorization tuples · unauthorized
+mint via compromised signer key · cross-contract reentrancy bypassing
+per-contract `nonReentrant` (GMX GLP path) · rounding-direction drain in
+batchSwap/upscale composition (Balancer) · expired-pause-window pool exploitation
+· reentrant double-mint through callback-bearing token hooks (ERC-3525 class) ·
+ZK verifier key misconfiguration admitting forged proofs · oracle reading its
+own spot price under flash-loan influence (machine-share/Curve pattern).
 
 ### 28.3 Severity calibration
 
@@ -1803,12 +2174,17 @@ advisory with no reachable call path.
 [ ] Mode and scope stated, with the file list in and out of scope
 [ ] Coverage ledger complete; funnel reported; no `unread` in the top ranks
 [ ] Trust model, asset map, and privilege matrix produced
+[ ] Signing/authority surface inventoried: multisig thresholds, modules, guards,
+    fallback handlers, 7702 delegation policy, KMS/MPC authorization classes (§21.16, §24.7)
+[ ] Cross-chain verifier/DVN sets, thresholds, failover order, and change-control
+    audited — 1-of-1 or self-verified ⇒ Critical candidate (§21.15)
 [ ] Invariant ledger written BEFORE hunting, and every finding cites one
 [ ] Every external function in scope has a status
 [ ] Multi-lens pass done (subagents or explicit sequential reset)
 [ ] Grep sweep and tool sweep run as separate passes
 [ ] Test-suite-mining pass done (skips, assumptions, vacuous asserts, mocks)
 [ ] Historical mining done (git log for security fixes, breadcrumbs, prior audits)
+[ ] Rounding direction fuzzed at lowest legal TVL/liquidity (not current TVL) (§26)
 [ ] Every finding has: location, attacker, preconditions, call path, violated
     invariant, quantified impact, PoC or trace, why-checks-fail, fix,
     confidence, assumptions
@@ -1827,21 +2203,205 @@ advisory with no reachable call path.
 [ ] Limitations stated: what was unread, missing, or unverifiable
 ```
 
-## 29. References
+## 29. Incident case studies 2024–2026 (verified)
+
+These are the incidents to steal from. Each entry states date, loss, root
+cause, what prior review missed, and the rule this skill extracted from it.
+When you suspect a bug class, walk this table against your invariant ledger —
+every row is a hypothesis you should explicitly reject before claiming it
+does not apply. Loss figures are the commonly reported values as of Nov 2026;
+where sources disagree, the range is shown.
+
+### I-1. Bybit — Feb 2025 — ~$1.5B (~401k ETH) — largest theft ever
+
+Safe{Wallet} developer machine compromised → malicious JavaScript injected
+into the signing UI → Bybit signers blind-signed what they saw as a cold→warm
+transfer; the bytes executed a delegatecall swapping the Safe's implementation
+for an attacker contract. 3-of-X threshold met; signatures valid; cold wallet
+drained. FBI: Lazarus/TraderTraitor. Audits meaningless here — the failure was
+*outside* the contract, in the intent→bytes path.
+**Rule:** enumerate every signing path that can authorize value, and what a
+blind-signed quorum transaction can do (§21.16, §24.7). SC01/SC10.
+
+### I-2. Cetus Protocol (Sui) — May 2025 — ~$223M — largest smart-contract loss of 2025
+
+`integer-mate` library's `checked_shlw` validated `n` against a 256-bit-ish
+bound instead of the 192-bit bound required for a `<< 64` shift. Move aborts
+on `+`/`*` overflow but **silently truncates `<<`**. One deposited token was
+credited with effectively unlimited liquidity; spoof-token pool + narrow tick
+range + flash swap did the rest. Passed **three professional audits**; the bug
+was in a vendored *dependency*, not the protocol's own files. Sui validators
+froze ~$162M; ~$60M bridged out.
+**Rule:** re-derive every shift/width bound from type width; audit `lib/` math
+with your own budget (§22.10, §24.4). SC09/SC07.
+
+### I-3. Balancer V2 — Nov 2025 — ~$116–128M across nine chains — rounding direction
+
+`_upscaleArray` (EXACT_OUT batchSwaps) rounded scaling factors down instead of
+up in the Composable Stable Pools. The error existed for 4+ years (a 2021
+Trail of Bits review had flagged rounding, TOB-BALANCER-004); it was
+inexploitable until low-liquidity pools, expired pause windows, and flash
+loans made 1-wei-per-op compounding profitable across thousands of swaps.
+~11 audits, none caught it. Trail of Bits' post-mortem guidance: invariant
+documentation + fuzzing of rounding direction across configurations; "favor the
+protocol" is not a proof. Balancer proposed sunsetting; v2 frozen in withdrawals.
+**Rule:** fuzz rounding at lowest legal TVL, all fee tiers, batch/scale paths;
+quantify the *compound* (§26, SC07).
+
+### I-4. KelpDAO — Apr 2026 — ~$292M — largest DeFi loss of 2026 — bridge configuration
+
+1-of-1 LayerZero DVN verifying all inbound messages; attacker compromised/
+poisoned the RPC sources the DVN read; DDoS forced failover to attacker-controlled nodes; forged "deposit confirmed" message → OFT minted 116,500
+rsETH (~18% of supply) in 46 minutes. Aave, SparkLend, Fluid froze rsETH
+markets; >$13B TVL fled sector-wide in 2 days. Attributed (probabilistically)
+to Lazarus/TraderTraitor. Kelp had been told repeatedly to move to multi-DVN.
+**Rule:** verifier threshold and RPC failover are audit scope, not config
+trivia — 1-of-1 on a value bridge is a Critical finding (§21.15, L8 lens).
+Class: access control (SC01), not "operational risk".
+
+### I-5. GMX V1 (Arbitrum) — Jul 2025 — ~$42M — cross-contract reentrancy
+
+`OrderBook.executeDecreaseOrder` carried `nonReentrant` — but only for the
+OrderBook contract. The `_transferOutETH` low-level call hit the attacker's
+fallback, which called `Vault.increasePosition` **directly**, bypassing
+PositionRouter/PositionManager and ShortTracker. Un-tracked shorts drove
+`globalShortAveragePrice` from $109,505 → $1,913.70; GLP minted at $1.45,
+redeemed at $27+. Most funds returned ($37.5M) after a 10% bounty.
+**Rule:** reentrancy guards are contract-local — enumerate the *cross-contract*
+call graph and re-check invariants across the boundary; a global shared
+accumulator updated on one path but bypassable on another is the bug (§21.4,
+L3 lens). SC08/SC06.
+
+### I-6. Bunni — Sep 2025 — ~$8.4M — Uniswap v4 hook rounding — protocol shut down
+
+Rounding error in the v4-hook withdrawal math (compounding rounding against
+LPs in edge reserve states) let the attacker drain pools; project wound down.
+**Rule:** hook math must be fuzzed at wei-level reserves and boundary ticks —
+the standard AMM fuzz corpus does not reach those states (§21.13). SC07.
+
+### I-7. Wormhole (Feb 2022) / CrossCurve (Feb 2026) — $326M / ~$3M — message spoofing
+
+Wormhole: sysvar verification spoofed — one forged guardian attestation
+accepted as the full set. CrossCurve: Axelar receiver released funds without
+checking the gateway/source — forged cross-chain messages passed. Same class:
+the receiver did not bind (endpoint, source chain, source address, replay).
+**Rule:** every cross-chain receiver must prove all four bindings, plus
+consumed-once semantics, before any state change (§21.15 step 4). SC05/SC06.
+
+### I-8. TrueBit — Jan 2026 — ~$26.4M — integer overflow in a five-year-old contract
+
+Solidity 0.6.10 (pre-0.8 checked arithmetic); an enormous input to the
+TRU-purchase pricing function wrapped the computed price to ~zero; 8,535 ETH
+extracted via buy/sell loops. The contract had been live ~5 years with no
+re-audit.
+**Rule:** legacy bytecode is live attack surface — audit abandoned/expensive
+contracts before they're exploited, not just new deployments (Mode A §2;
+SC09).
+
+### I-9. Solv BRO Vault — Jan 2026 — ~$2.7M — reentrant double-mint
+
+Reentrancy/double-mint in a Bitcoin Reserve Offering vault (ERC-3525 callback
+path; unaudited, no bug bounty). 22 transactions: 135 legitimate BRO → 567M
+counterfeit BRO → redeemed for ~38 SolvBTC.
+**Rule:** mint paths need the same re-entrancy analysis as withdraw paths;
+ERC-3525/721/1155 callbacks are re-entry vectors (§21.4, §21.8). SC08/SC02.
+
+### I-10. Makina Finance — Jan 2026 — ~$5.1M — flash-loan oracle manipulation
+
+$280M USDC flash loan → manipulate Curve DUSD/USDC pool → drain the
+machineShareOracle-mispriced pool. ~$4.14M went to an MEV builder.
+**Rule:** never value against a manipulable spot/Curve pool within your own
+atomically-composable transaction (§21.9, §26). SC03/SC04 (root cause: SC03).
+
+### I-11. 1inch Fusion v1 resolvers — Mar 2025 — ~$5M — calldata underflow
+
+Third-party resolver implicitly trusted suffix/interaction data forwarded by
+Settlement on `msg.sender` alone; an attacker-controlled interaction length
+triggered a pointer underflow during suffix assembly, injecting forged
+settlement data. Deprecated v1 code still wired to live resolvers. Most
+returned via bounty.
+**Rule:** pointer/length arithmetic on calldata is SC05/SC06; deprecated code
+still in the live path is a finding (§21.7, Mode B diff §2).
+
+### I-12. Cork Protocol — May 2025 — ~$12M — v4 hook missing auth + economic amplifier
+
+Permissionless market creation let the attacker deploy a fake market;
+`CorkHook.beforeSwap` lacked `msg.sender` authentication (stale Uniswap
+dependency missing Feb-2025 checks) and processed attacker callback data
+unvalidated; late-maturity HIYA exponential pricing amplified the underpricing.
+Pair of "individually not catastrophic" flaws → $12M.
+**Rule:** cross-module assumption mismatches (economic design × access
+control) are single-lens blind spots — the L7/domain lens must check *hook
+callbacks* explicitly, and stale-dependency diffs are findings (§21.13,
+§24.4). SC01/SC02/SC05.
+
+### I-13. Resolv — Mar 2026 — ~$23–25M — compromised signer key, unauthorized mint
+
+AWS KMS signing key compromise → attacker authorized a massive unauthorized
+USR (stablecoin) mint; peg collapsed; ~$25M extractable. Not a contract bug —
+a signer-policy failure.
+**Rule:** KMS/MPC is in the asset path; audit authorization classes, anomaly
+alerts, and revocation drills (§24.7). SC01.
+
+### I-14. Binance (reported) — Oct 2026 — signing service induced to authorize EIP-7702 delegations
+
+Per Halborn's write-up: a signing service was induced to submit 50 EIP-7702
+authorization messages ("not transactions") for a hot wallet, installing an
+attacker sweeper on-chain that persisted independently of the exchange's
+withdrawal halt; the MPC quorum had no usable revocation path (revocation
+needs a fresh authorization from the account, and delegated code can bump the
+nonce to invalidate in-flight revocations).
+**Rule:** authorization tuples must be unsignable by production KMS/MPC
+unless explicitly intended; revocation must be drilled (§21.14, §21.16,
+§24.7). SC01/SC10.
+
+### I-15. Step Finance — Jan 2026 — ~$27.3M — treasury private key
+
+Step's treasury key compromise; funds drained; project effectively ended.
+**Rule:** §24.7 — an inventory of *every* value-moving signer and the blast
+radius of each is a mandatory artifact; "admin trusted" without the list is
+not a finding, it is a gap.
+
+### Pattern summary
+
+| Class of loss | Instances | Dominant layer |
+|---|---|---|
+| Signing/supply-chain (Bybit, Resolv, Step, Binance) | 2024–2026 | off-chain intent→bytes path |
+| Verifier/DVN configuration (KelpDAO) | 2026 | bridge config |
+| Arithmetic at scale (Balancer, Bunni, Cetus) | 2025 | SC07/SC09 |
+| Cross-contract reentrancy (GMX, Solv) | 2025–2026 | SC08/SC06 |
+| Oracle manipulation (Makina, YieldBlox, Moonwell) | 2026 | SC03 |
+| Stale/deprecated code (TrueBit, 1inch) | 2025–2026 | lifecycle |
+
+The audit consequence: **the highest-severity 2025–2026 items are SC01
+(access/authorization) — in code, in configuration, and in the signing path.**
+Rank those checks first, and say so in the report.
+
+## 30. References
 
 **Advisories and classifications**
 
 - OWASP Smart Contract Top 10:2026 (findings taxonomy, §15.4) —
-  <https://owasp.org/www-project-smart-contract-top-10/>
+  <https://scs.owasp.org/sctop10/> (project: <https://github.com/OWASP/www-project-smart-contract-top-10>)
+- OWASP SC Top 10:2026 ranking methodology and 2025 incident data sources
+  (122 deduplicated incidents, ≈$905.4M) —
+  <https://scs.owasp.org/sctop10/methodology/> · <https://scs.owasp.org/sctop10/data-sources/>
+- OWASP Alternate Top 15 — Web3 Attack Vectors (WA01–WA15, beyond contracts:
+  multisig hijacking, supply chain, key compromise; §21.16, §24.7) —
+  <https://scs.owasp.org/sctop10/Web3-Attack-Vectors-Top15/>
+- OWASP SC Weakness Enumeration (SCWE) — <https://scs.owasp.org/SCWE/> and
+  <https://scwe.owasp.org/>
+- OWASP SCS Checklists — <https://scs.owasp.org/checklists/>
 - OpenZeppelin security advisories —
   <https://github.com/OpenZeppelin/openzeppelin-contracts/security/advisories>
 - Solidity known-bugs list + `bugs_by_version.json` (§24.6) —
   <https://docs.soliditylang.org/en/latest/bugs.html>
+- Solidity blog (2026 compiler advisories referenced in §24.6) —
+  <https://www.soliditylang.org/blog/>
 - Vyper security advisories (§24.6) —
   <https://github.com/vyperlang/vyper/security/advisories>
-- OWASP Smart Contract Weakness Classification — <https://scwe.owasp.org/>
 - SWC registry — <https://swcregistry.io/>
-- GitHub Advisory Database (npm scope) — <https://github.com/advisories?query=openzeppelin>
+- GitHub Advisory Database — <https://github.com/advisories>
 
 **Real-exploit replication (§11)**
 
@@ -1851,8 +2411,34 @@ advisory with no reachable call path.
 - DeFiHackLabs Incident Explorer — root-cause index
   (`rootcause_data.json`) for taxonomy-driven recall —
   <https://github.com/SunWeb3Sec/DeFiHackLabs-Incident-Explorer>
-- SCWE tag taxonomy and de-duplicated incident loss data underlying §15.4 —
-  <https://scwe.owasp.org/>
+
+**Post-mortems and incident analyses (§29 case studies)**
+
+- Trail of Bits — *Balancer hack analysis and guidance for the DeFi
+  ecosystem* (7 Nov 2025) —
+  <https://blog.trailofbits.com/2025/11/07/balancer-hack-analysis-and-guidance-for-the-defi-ecosystem/>
+- BlockSec — GMX incident: cross-contract reentrancy bypasses a
+  four-year-old guard (9 Jul 2025, $42M) —
+  <https://blocksec.com/blog/gmx-incident-cross-contract-reentrancy-bypasses-a-four-year-old-guard>
+- BlockSec — Top 10 "awesome" security incidents of 2025 (Cetus, Balancer,
+  GMX, Cork, 1inch, …) —
+  <https://blocksec.com/blog/top-10-awesome-security-incidents-in-2025>
+- Halborn — KelpDAO hack explained: 1-of-1 DVN, forged LayerZero message
+  (18 Apr 2026, ~$292M) —
+  <https://www.halborn.com/blog/post/explained-the-kelp-dao-hack-april-2026>
+- LayerZero post-incident attribution coverage (KelpDAO, Apr 2026) —
+  <https://cryptonews.com/news/layerzero-lazarus-kelp-dao-exploit/>
+- Halborn — Binance hack report: signing service induced to authorize
+  EIP-7702 delegations (Oct 2026) —
+  <https://www.halborn.com/blog/post/binance-hack-report-signing-service-eip-7702-mpc>
+- BleepingComputer — FBI links Bybit ($1.5B) to Lazarus/TraderTraitor;
+  Safe{Wallet} developer machine (Feb 2025) —
+  <https://www.bleepingcomputer.com/news/security/lazarus-hacked-bybit-via-a-breached-safe-wallet-developer-machine/>
+- EIP-7702 malicious-delegation measurements (>78% of sampled batch
+  delegations malicious; >600k sweeper-delegated accounts) —
+  <https://arxiv.org/html/2610.41153> · <https://arxiv.org/pdf/2512.12174>
+- Cork Protocol — missing hook access control (May 2025, ~$12M) —
+  <https://avoid.net/cork-protocol>
 
 **Protocol-specific**
 
@@ -1880,7 +2466,8 @@ advisory with no reachable call path.
 - ERC-4626 tokenized vaults — <https://eips.ethereum.org/EIPS/eip-4626>
 - Foundry book (forge, invariant testing, `inspect`) — <https://getfoundry.sh/>
 - Slither detectors — <https://github.com/crytic/slither/wiki/Detector-Documentation>
-- Trail of Bits smart contract security wiki — <https://github.com/ConsenSys/smart-contract-best-practices>
+- Trail of Bits smart contract security guidance — <https://blog.trailofbits.com/>
+- Smart Contract Security Best Practices (ConsenSys) — <https://github.com/ConsenSys/smart-contract-best-practices>
 - Solidity security considerations — <https://docs.soliditylang.org/en/latest/security-considerations.html>
 
 **Architecture references (the codebases this skill's domain playbooks were shaped around)**
@@ -1891,3 +2478,10 @@ advisory with no reachable call path.
   <https://github.com/MystenLabs/sui>
 - DeepBook V3 — <https://github.com/MystenLabs/deepbookv3>
 - SEAL key server — <https://github.com/MystenLabs/seal>
+
+---
+
+*Links updated or introduced in v5.0.0 were verified against the live web on
+2026-11-09. Advisory contents, release numbers, and loss figures change with
+every disclosure cycle — re-verify §24 and §30 before citing them in a
+client-facing report, and never cite an unverified link as evidence.*
